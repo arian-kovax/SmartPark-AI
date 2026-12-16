@@ -1,0 +1,12 @@
+# Generated at runtime (created automatically on first start)
+parking_system.db
+parking_system.db-journal
+parking_model.joblib
+parking_model.pkl
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/

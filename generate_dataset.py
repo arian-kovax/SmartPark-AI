@@ -1,49 +1,20 @@
-import pandas as pd
-import random
+"""Generate the synthetic training data (synthetic_parking_dataset.csv).
 
-vehicle_types = ["SUV", "Sedan", "Hatchback"]
-day_types = ["Weekday", "Weekend"]
-visit_purposes = [
-    "Grocery",
-    "Shopping",
-    "Dining",
-    "Movies",
-    "Quick_Pickup",
-    "Office_Work"
-]
+Seeded, so the output is reproducible. See ml._duration for how stay duration
+depends on purpose, entry hour, day type and vehicle type.
+"""
+import argparse
 
-data = []
+from config import DATASET_CSV, RANDOM_SEED
+from ml import generate_dataset
 
-for _ in range(800):  # Increase rows for better training
-    vehicle = random.choice(vehicle_types)
-    entry_hour = random.randint(8, 22)
-    day = random.choice(day_types)
-    purpose = random.choice(visit_purposes)
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rows", type=int, default=2000)
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED)
+    args = parser.parse_args()
 
-    # Duration logic based on purpose
-    if purpose == "Quick_Pickup":
-        duration = round(random.uniform(0.1, 0.5), 2)
-    elif purpose == "Grocery":
-        duration = round(random.uniform(0.5, 1.5), 2)
-    elif purpose == "Dining":
-        duration = round(random.uniform(1, 2), 2)
-    elif purpose == "Shopping":
-        duration = round(random.uniform(1, 3), 2)
-    elif purpose == "Movies":
-        duration = round(random.uniform(2.5, 4), 2)
-    else:  # Office_Work
-        duration = round(random.uniform(3, 6), 2)
-
-    data.append([vehicle, entry_hour, day, purpose, duration])
-
-df = pd.DataFrame(data, columns=[
-    "vehicle_type",
-    "entry_hour",
-    "day_type",
-    "visit_purpose",
-    "stay_duration"
-])
-
-df.to_csv("synthetic_parking_dataset.csv", index=False)
-
-print("Dataset generated successfully.")
+    df = generate_dataset(args.rows, args.seed)
+    df.to_csv(DATASET_CSV, index=False)
+    print(f"Wrote {len(df)} rows to {DATASET_CSV}")
+    print(df.groupby("visit_purpose")["stay_duration"].describe()[["mean", "min", "max"]].round(2))

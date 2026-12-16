@@ -128,6 +128,16 @@
               <p class="field-error" id="errVehicle"></p>
             </div>
 
+            <!-- Number Plate -->
+            <div class="field-group">
+              <label class="field-label" for="plateInput">
+                Number Plate <span class="field-optional">optional</span>
+              </label>
+              <input type="text" id="plateInput" name="plate" class="text-input"
+                     maxlength="15" autocomplete="off" placeholder="e.g. KA 01 AB 1234" />
+              <p class="field-error" id="errPlate"></p>
+            </div>
+
             <!-- Entry Hour -->
             <div class="field-group">
               <label class="field-label">
@@ -235,7 +245,16 @@
                 <span class="td-label">Est. Duration</span>
                 <span class="td-value" id="ticketDuration">—</span>
               </div>
+              <div class="ticket-detail" id="ticketPlateRow" style="display:none;">
+                <span class="td-label">Plate</span>
+                <span class="td-value" id="ticketPlate">—</span>
+              </div>
+              <div class="ticket-detail">
+                <span class="td-label">Ticket #</span>
+                <span class="td-value" id="ticketSession">—</span>
+              </div>
             </div>
+            <p class="ticket-note" id="ticketNote" style="display:none;"></p>
             <div class="ticket-divider"><span></span></div>
             <div class="ticket-footer">
               <button class="btn btn-outline btn-sm" id="releaseTicketBtn">
@@ -347,6 +366,33 @@
         </div>
       </div>
 
+      <div class="insight-grid">
+        <div class="card breakdown-card">
+          <h3 class="breakdown-title">Recent Sessions</h3>
+          <div class="table-wrap">
+            <table class="sessions-table">
+              <thead>
+                <tr><th>#</th><th>Plate</th><th>Vehicle</th><th>Purpose</th><th>Slot</th><th>Predicted</th><th>Actual</th></tr>
+              </thead>
+              <tbody id="sessionsBody">
+                <tr><td colspan="7" class="muted">No sessions yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card breakdown-card">
+          <h3 class="breakdown-title">Model &amp; Activity</h3>
+          <dl class="kv-list">
+            <div><dt>Active sessions</dt><dd id="kvActive">—</dd></div>
+            <div><dt>Completed sessions</dt><dd id="kvCompleted">—</dd></div>
+            <div><dt>Fallback allocations</dt><dd id="kvFallback">—</dd></div>
+            <div><dt>Model MAE (test set)</dt><dd id="kvMae">—</dd></div>
+            <div><dt>Zone accuracy (test set)</dt><dd id="kvZoneAcc">—</dd></div>
+            <div><dt>Observed MAE (real stays)</dt><dd id="kvObserved">—</dd></div>
+          </dl>
+        </div>
+      </div>
+
       <div class="dashboard-actions">
         <button class="btn btn-danger" id="resetAllBtn">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
@@ -366,7 +412,7 @@
     <div class="container">
       <div class="section-header">
         <h2 class="section-title">Parking Slot Grid</h2>
-        <p class="section-sub">Click an occupied slot to release it. Green = Available, Red = Occupied.</p>
+        <p class="section-sub">Click an occupied slot to release it. Green = Available, Red = Occupied. Letters show size (S/M/L) and zone (N/M/F).</p>
       </div>
 
       <!-- Floor tabs -->
@@ -406,7 +452,7 @@
         <span class="nav-icon">⬡</span>
         <span>SmartPark</span>
       </div>
-      <p class="footer-text">AI-Powered Parking Allocation · Random Forest ML · SQLite</p>
+      <p class="footer-text">AI-Powered Parking Allocation · Random Forest ML · Flask · SQLite</p>
     </div>
   </footer>
 

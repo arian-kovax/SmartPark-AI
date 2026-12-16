@@ -4,16 +4,35 @@ const state = {
   activeFloor: 'all',
   lastAssignedSlot: null,
   refreshInterval: null,
+  adminToken: null,
 };
 
 /* ── API helpers ─────────────────────────────────────────────── */
+/* Returns the parsed JSON body for any response that has one, including 4xx
+   errors (which carry {success:false, error}). Throws only on network errors or
+   responses without a JSON body. */
 async function api(path, opts = {}) {
+  const { headers = {}, ...rest } = opts;
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...rest,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  let data;
+  try { data = await res.json(); } catch { throw new Error(`HTTP ${res.status}`); }
+  if (!res.ok && (data === null || typeof data !== 'object' || !('success' in data))) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  if (data && typeof data === 'object' && !Array.isArray(data)) data.status = res.status;
+  return data;
+}
+
+function escapeHtml(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function fmtHours(h) {
+  if (h === null || h === undefined) return '—';
+  return h < 1 ? `${Math.round(h * 60)} min` : `${h.toFixed(1)} h`;
 }
 
 /* ── Toast ───────────────────────────────────────────────────── */
@@ -22,8 +41,16 @@ function toast(msg, type = 'info', duration = 3500) {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   const icons = { success: '✓', error: '✕', info: 'ℹ' };
-  el.innerHTML = `<span>${icons[type] || 'ℹ'}</span><span style="flex:1">${msg}</span><span class="toast-close">✕</span>`;
-  el.querySelector('.toast-close').onclick = () => el.remove();
+  const icon = document.createElement('span');
+  icon.textContent = icons[type] || 'ℹ';
+  const text = document.createElement('span');
+  text.style.flex = '1';
+  text.textContent = msg;
+  const close = document.createElement('span');
+  close.className = 'toast-close';
+  close.textContent = '✕';
+  el.append(icon, text, close);
+  close.onclick = () => el.remove();
   c.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transform = 'translateX(40px)'; el.style.transition = '0.3s'; setTimeout(() => el.remove(), 300); }, duration);
 }
@@ -97,9 +124,54 @@ async function loadStats() {
     buildBreakdown('byFloor', d.by_floor, d.total);
     buildBreakdown('byZone', d.by_zone, d.total);
     buildBreakdown('bySize', d.by_size, d.total);
+    /* sessions summary */
+    const s = d.sessions || {};
+    document.getElementById('kvActive').textContent = s.active ?? '—';
+    document.getElementById('kvCompleted').textContent = s.completed ?? '—';
+    document.getElementById('kvFallback').textContent = s.fallback_allocations ?? '—';
+    document.getElementById('kvObserved').textContent =
+      s.observed_mae_hours === null || s.observed_mae_hours === undefined ? 'no data yet' : fmtHours(s.observed_mae_hours);
+    document.getElementById('apiStatusDot').classList.remove('offline');
     document.getElementById('lastUpdated').textContent = new Date().toLocaleTimeString();
   } catch (e) {
     console.error('Stats error', e);
+    document.getElementById('apiStatusDot').classList.add('offline');
+    document.getElementById('navAvailable').textContent = 'server offline';
+  }
+}
+
+/* ── Recent sessions & model info ────────────────────────────── */
+async function loadSessions() {
+  try {
+    const rows = await api('/api/sessions?limit=8');
+    const body = document.getElementById('sessionsBody');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="7" class="muted">No sessions yet.</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(r => `<tr>
+      <td>${r.id}</td>
+      <td>${escapeHtml(r.plate || '—')}</td>
+      <td>${escapeHtml(r.vehicle_type)}</td>
+      <td>${escapeHtml(r.visit_purpose.replace('_', ' '))}</td>
+      <td>${escapeHtml(r.slot_id)}${r.fallback ? '<span class="pill pill-fallback" title="Allocated outside the preferred zone or size">fallback</span>' : ''}</td>
+      <td>${fmtHours(r.predicted_duration)}</td>
+      <td>${r.exited_at ? fmtHours(r.actual_duration) : '<span class="pill pill-active">parked</span>'}</td>
+    </tr>`).join('');
+  } catch (e) {
+    console.error('Sessions error', e);
+  }
+}
+
+async function loadModelInfo() {
+  try {
+    const m = (await api('/api/model')).metrics;
+    document.getElementById('kvMae').textContent =
+      `${fmtHours(m.mae_hours)} (baseline ${fmtHours(m.baseline_mae_hours)})`;
+    document.getElementById('kvZoneAcc').textContent =
+      `${Math.round(m.zone_accuracy * 100)}% (baseline ${Math.round(m.baseline_zone_accuracy * 100)}%)`;
+  } catch (e) {
+    console.error('Model info error', e);
   }
 }
 
@@ -150,9 +222,10 @@ async function releaseSlot(slotId) {
   const ok = await confirm('Release Slot', `Release slot ${slotId} and mark it as available?`);
   if (!ok) return;
   try {
-    const res = await api(`/api/release/${slotId}`, { method: 'POST' });
+    const res = await api(`/api/release/${encodeURIComponent(slotId)}`, { method: 'POST' });
     if (res.success) {
-      toast(`Slot ${slotId} released successfully.`, 'success');
+      const stay = res.actual_duration !== null ? ` after ${fmtHours(res.actual_duration)}` : '';
+      toast(`Slot ${slotId} released${stay}.`, 'success');
       if (state.lastAssignedSlot === slotId) {
         document.getElementById('ticketSuccess').style.display = 'none';
         document.getElementById('resultPlaceholder').style.display = 'flex';
@@ -225,6 +298,11 @@ function initForm() {
       document.getElementById('errPurpose').textContent = 'Please select a visit purpose.';
       valid = false;
     }
+    const plate = document.getElementById('plateInput').value.trim().toUpperCase().replace(/\s+/g, ' ');
+    if (plate && !/^[A-Z0-9][A-Z0-9 -]{0,14}$/.test(plate)) {
+      document.getElementById('errPlate').textContent = 'Use letters, digits, spaces or dashes (max 15).';
+      valid = false;
+    }
     if (!valid) return;
 
     const btn = document.getElementById('submitBtn');
@@ -236,10 +314,19 @@ function initForm() {
       entry_hour: parseInt(document.getElementById('entryHour').value),
       day_type: document.getElementById('dayType').value,
       visit_purpose: visitPurpose,
+      plate: plate || null,
     };
 
     try {
       const res = await api('/api/park', { method: 'POST', body: JSON.stringify(payload) });
+
+      /* Validation problems (400) and a plate that is already parked are
+         shown on the form, not as an "unavailable" ticket. */
+      if (!res.success && res.predicted_duration === undefined) {
+        toast(res.error || 'Request rejected.', 'error', 5000);
+        if (/plate/i.test(res.error || '')) document.getElementById('errPlate').textContent = res.error;
+        return;
+      }
 
       document.getElementById('resultPlaceholder').style.display = 'none';
       document.getElementById('ticketSuccess').style.display = 'none';
@@ -255,7 +342,17 @@ function initForm() {
         zoneEl.className = `td-value zone-badge zone-${res.zone}`;
 
         document.getElementById('ticketSize').textContent = res.slot_size;
-        document.getElementById('ticketDuration').textContent = `~${res.predicted_duration} hrs`;
+        document.getElementById('ticketDuration').textContent = `~${fmtHours(res.predicted_duration)}`;
+        document.getElementById('ticketSession').textContent = res.session_id;
+        document.getElementById('ticketPlateRow').style.display = res.plate ? 'flex' : 'none';
+        document.getElementById('ticketPlate').textContent = res.plate || '—';
+        const note = document.getElementById('ticketNote');
+        if (res.fallback) {
+          note.textContent = `Preferred a ${res.preferred_size} slot in the ${res.preferred_zone} zone: ${res.fallback_reason}.`;
+          note.style.display = 'block';
+        } else {
+          note.style.display = 'none';
+        }
         document.getElementById('ticketSuccess').style.display = 'block';
         toast(`Slot ${res.assigned_slot} assigned!`, 'success');
         await refresh();
@@ -263,7 +360,7 @@ function initForm() {
       } else {
         const errDur = document.getElementById('errDuration');
         const errZone = document.getElementById('errZone');
-        if (res.predicted_duration) errDur.textContent = `~${res.predicted_duration} hrs`;
+        if (res.predicted_duration) errDur.textContent = `~${fmtHours(res.predicted_duration)}`;
         if (res.zone) {
           errZone.textContent = res.zone;
           errZone.className = `td-value zone-badge zone-${res.zone}`;
@@ -280,6 +377,11 @@ function initForm() {
     }
   });
 
+  /* Plate input */
+  document.getElementById('plateInput').addEventListener('input', () => {
+    document.getElementById('errPlate').textContent = '';
+  });
+
   /* Ticket buttons */
   document.getElementById('releaseTicketBtn').addEventListener('click', () => {
     if (state.lastAssignedSlot) releaseSlot(state.lastAssignedSlot);
@@ -293,6 +395,8 @@ function resetForm() {
   document.querySelectorAll('.purpose-btn').forEach(b => b.classList.remove('selected'));
   document.getElementById('vehicleType').value = '';
   document.getElementById('visitPurpose').value = '';
+  document.getElementById('plateInput').value = '';
+  document.getElementById('errPlate').textContent = '';
   document.getElementById('ticketSuccess').style.display = 'none';
   document.getElementById('ticketError').style.display = 'none';
   document.getElementById('resultPlaceholder').style.display = 'flex';
@@ -324,7 +428,14 @@ function initDashboardActions() {
     const ok = await confirm('Reset All Slots', 'This will mark every slot as available. Are you sure?');
     if (!ok) return;
     try {
-      await api('/api/reset', { method: 'POST' });
+      let res = await api('/api/reset', { method: 'POST', headers: state.adminToken ? { 'X-Admin-Token': state.adminToken } : {} });
+      if (res.status === 401) {
+        const token = window.prompt('This server requires an admin token to reset all slots:');
+        if (!token) return;
+        res = await api('/api/reset', { method: 'POST', headers: { 'X-Admin-Token': token } });
+        if (res.success) state.adminToken = token;
+      }
+      if (!res.success) { toast(res.error || 'Failed to reset slots.', 'error'); return; }
       toast('All slots have been reset.', 'success');
       resetForm();
       await refresh();
@@ -336,7 +447,7 @@ function initDashboardActions() {
 
 /* ── Full refresh ────────────────────────────────────────────── */
 async function refresh() {
-  await Promise.all([loadStats(), loadSlots()]);
+  await Promise.all([loadStats(), loadSlots(), loadSessions()]);
 }
 
 /* ── Smooth nav scroll ───────────────────────────────────────── */
@@ -356,6 +467,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   initForm();
   initFloorTabs();
   initDashboardActions();
+  loadModelInfo();
   await refresh();
   /* Auto-refresh every 10 seconds */
   state.refreshInterval = setInterval(refresh, 10000);

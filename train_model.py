@@ -1,36 +1,11 @@
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.preprocessing import LabelEncoder
-import pickle
+"""Train the stay-duration model and save it to parking_model.joblib."""
+from config import DATASET_CSV, MODEL_PATH
+from ml import train_and_save
 
-df = pd.read_csv("synthetic_parking_dataset.csv")
-
-# Encoders
-le_vehicle = LabelEncoder()
-le_day = LabelEncoder()
-le_purpose = LabelEncoder()
-
-df["vehicle_type"] = le_vehicle.fit_transform(df["vehicle_type"])
-df["day_type"] = le_day.fit_transform(df["day_type"])
-df["visit_purpose"] = le_purpose.fit_transform(df["visit_purpose"])
-
-X = df[["vehicle_type", "entry_hour", "day_type", "visit_purpose"]]
-y = df["stay_duration"]
-
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42
-)
-
-model = RandomForestRegressor()
-model.fit(X_train, y_train)
-
-mae = abs(model.predict(X_test) - y_test).mean()
-print("Model trained successfully.")
-print("Mean Absolute Error:", round(mae, 2), "hours")
-
-# IMPORTANT: Save ALL 4 objects
-with open("parking_model.pkl", "wb") as f:
-    pickle.dump((model, le_vehicle, le_day, le_purpose), f)
-
-print("Model saved correctly.")
+if __name__ == "__main__":
+    bundle = train_and_save(MODEL_PATH, DATASET_CSV)
+    m = bundle["metrics"]
+    print(f"Model saved to {MODEL_PATH} (scikit-learn {bundle['sklearn_version']})")
+    print(f"  MAE:            {m['mae_hours']:.3f} h  (purpose-average baseline: {m['baseline_mae_hours']:.3f} h)")
+    print(f"  Zone accuracy:  {m['zone_accuracy']:.1%}  (baseline: {m['baseline_zone_accuracy']:.1%})")
+    print(f"  Rows:           {m['train_rows']} train / {m['test_rows']} test")

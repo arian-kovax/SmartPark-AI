@@ -1,51 +1,40 @@
+"""Generate the parking slot layout (parking_slots_dataset.csv).
+
+Sizes are interleaved along each floor so every floor and every zone has
+Small, Medium and Large slots (roughly 30/40/30 overall).
+"""
 import pandas as pd
 
-slots = []
+from config import SLOTS_CSV
 
-floors = {
-    'A': 40,
-    'B': 35,
-    'C': 25
-}
+FLOORS = {"A": 40, "B": 35, "C": 25}
+SIZE_PATTERN = ["Small", "Medium", "Large", "Medium", "Small",
+                "Large", "Medium", "Small", "Medium", "Large"]
 
-# Size distribution counters
-small_count = 30
-medium_count = 40
-large_count = 30
 
-size_pool = (
-        ['Small'] * small_count +
-        ['Medium'] * medium_count +
-        ['Large'] * large_count
-)
+def zone_for_position(i, total):
+    if i <= int(total * 0.3):
+        return "Near"
+    if i <= int(total * 0.7):
+        return "Middle"
+    return "Far"
 
-size_index = 0
 
-for floor, total_slots in floors.items():
-    for i in range(1, total_slots + 1):
-        slot_number = f"{floor}-{i:02d}"
+def build_layout():
+    slots = []
+    for floor, total in FLOORS.items():
+        for i in range(1, total + 1):
+            slots.append({
+                "slot_id": f"{floor}-{i:02d}",
+                "floor": floor,
+                "slot_size": SIZE_PATTERN[(i - 1) % len(SIZE_PATTERN)],
+                "zone": zone_for_position(i, total),
+            })
+    return pd.DataFrame(slots)
 
-        # Assign size from pool
-        slot_size = size_pool[size_index]
-        size_index += 1
 
-        # Assign zone based on position
-        if i <= int(total_slots * 0.3):
-            zone = "Near"
-        elif i <= int(total_slots * 0.7):
-            zone = "Middle"
-        else:
-            zone = "Far"
-
-        slots.append({
-            "slot_id": slot_number,
-            "floor": floor,
-            "slot_size": slot_size,
-            "zone": zone
-        })
-
-df = pd.DataFrame(slots)
-
-df.to_csv("parking_slots_dataset.csv", index=False)
-
-print("Parking slot dataset generated successfully!")
+if __name__ == "__main__":
+    df = build_layout()
+    df.to_csv(SLOTS_CSV, index=False)
+    print(f"Wrote {len(df)} slots to {SLOTS_CSV}")
+    print(df.pivot_table(index="slot_size", columns="zone", values="slot_id", aggfunc="count"))

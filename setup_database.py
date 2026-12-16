@@ -1,38 +1,17 @@
-import sqlite3
-import pandas as pd
+"""Create the database and load the slot layout. Safe to run more than once.
 
-# Connect to SQLite database (creates file if it doesn't exist)
-conn = sqlite3.connect("parking_system.db")
-cursor = conn.cursor()
+    python setup_database.py           # create/sync, keep current occupancy
+    python setup_database.py --reset   # also free every slot and delete all sessions
+"""
+import argparse
 
-# Create parking_slots table
-cursor.execute("""
-               CREATE TABLE IF NOT EXISTS parking_slots (
-                                                            slot_id TEXT PRIMARY KEY,
-                                                            floor TEXT,
-                                                            slot_size TEXT,
-                                                            zone TEXT,
-                                                            is_available INTEGER
-               )
-               """)
+from config import DB_PATH, SLOTS_CSV
+from db import init_db
 
-# Load parking slot dataset
-slots_df = pd.read_csv("parking_slots_dataset.csv")
-
-# Insert slots into database
-for _, row in slots_df.iterrows():
-    cursor.execute("""
-                   INSERT INTO parking_slots (slot_id, floor, slot_size, zone, is_available)
-                   VALUES (?, ?, ?, ?, ?)
-                   """, (
-                       row["slot_id"],
-                       row["floor"],
-                       row["slot_size"],
-                       row["zone"],
-                       1  # Initially all slots available
-                   ))
-
-conn.commit()
-conn.close()
-
-print("Database setup complete. Slots loaded successfully.")
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Set up the SmartPark database.")
+    parser.add_argument("--reset", action="store_true",
+                        help="free all slots and delete parking history")
+    args = parser.parse_args()
+    count = init_db(DB_PATH, SLOTS_CSV, reset=args.reset)
+    print(f"Database ready at {DB_PATH}: {count} slots" + (" (reset)" if args.reset else ""))

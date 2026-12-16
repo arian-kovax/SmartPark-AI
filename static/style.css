@@ -281,3 +281,26 @@ input{font-family:inherit}
   .purpose-grid{grid-template-columns:repeat(2,1fr)}
   .slots-row{grid-template-columns:repeat(auto-fill,minmax(68px,1fr))}
 }
+
+/* ── ADDITIONS: plate input, ticket note, sessions & model panels ── */
+.field-optional{font-size:0.7rem;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text3)}
+.text-input{width:100%;padding:0.75rem 1rem;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);font-size:0.95rem;letter-spacing:0.05em;text-transform:uppercase;transition:border-color var(--transition)}
+.text-input::placeholder{color:var(--text3);text-transform:none;letter-spacing:0}
+.text-input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(79,125,245,0.2)}
+.ticket-note{margin:0 1.5rem 1rem;padding:0.6rem 0.9rem;border-radius:var(--radius-sm);background:rgba(245,158,11,0.1);border:1px solid rgba(245,158,11,0.3);color:var(--amber);font-size:0.8rem}
+.insight-grid{display:grid;grid-template-columns:2fr 1fr;gap:1.5rem;margin-bottom:2rem}
+.table-wrap{overflow-x:auto}
+.sessions-table{width:100%;border-collapse:collapse;font-size:0.8rem}
+.sessions-table th{text-align:left;color:var(--text3);font-weight:600;text-transform:uppercase;letter-spacing:0.06em;font-size:0.68rem;padding:0 0.6rem 0.6rem;border-bottom:1px solid var(--border)}
+.sessions-table td{padding:0.55rem 0.6rem;border-bottom:1px solid var(--border);white-space:nowrap}
+.sessions-table tr:last-child td{border-bottom:none}
+.sessions-table .muted{color:var(--text3);text-align:center;padding:1.2rem}
+.pill{display:inline-block;padding:1px 8px;border-radius:20px;font-size:0.7rem;font-weight:600}
+.pill-active{background:rgba(16,185,129,0.15);color:var(--green)}
+.pill-fallback{background:rgba(245,158,11,0.15);color:var(--amber);margin-left:4px}
+.kv-list{display:flex;flex-direction:column;gap:0.7rem}
+.kv-list div{display:flex;justify-content:space-between;gap:1rem;font-size:0.82rem}
+.kv-list dt{color:var(--text2)}
+.kv-list dd{font-weight:600}
+@media(max-width:900px){.insight-grid{grid-template-columns:1fr}}
+.status-dot.offline{background:var(--red);box-shadow:0 0 8px var(--red)}

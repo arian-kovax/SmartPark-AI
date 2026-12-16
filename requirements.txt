@@ -1,4 +1,7 @@
-flask
-flask-cors
-pandas
-scikit-learn
+# Pinned so the trained model (a pickle) stays loadable. If you change the
+# scikit-learn version the app retrains the model automatically on startup.
+Flask==3.1.3
+numpy==2.5.5
+pandas==3.1.2
+scikit-learn==1.10.0
+joblib==1.6.0

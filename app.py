@@ -1,248 +1,196 @@
+"""SmartPark AI – Flask API and static frontend.
+
+Run with `python app.py` (or `flask --app app run`). On first start the database
+and the ML model are created automatically if they are missing.
+"""
+import hmac
+import logging
 import os
-import pickle
-import sqlite3
 
-import pandas as pd
-from flask import Flask, jsonify, request, send_from_directory
-from flask_cors import CORS
+from flask import Flask, g, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
 
-# ── App setup ──────────────────────────────────────────────────────────────────
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-STATIC_DIR = os.path.join(BASE_DIR, "static")
-
-app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static")
-CORS(app)
-
-# ── Load ML model ──────────────────────────────────────────────────────────────
-MODEL_PATH = os.path.join(BASE_DIR, "parking_model.pkl")
-with open(MODEL_PATH, "rb") as f:
-    model, le_vehicle, le_day, le_purpose = pickle.load(f)
-
-VALID_VEHICLE_TYPES = list(le_vehicle.classes_)
-VALID_DAY_TYPES = list(le_day.classes_)
-VALID_PURPOSES = list(le_purpose.classes_)
-
-# ── Database helper ────────────────────────────────────────────────────────────
-DB_PATH = os.path.join(BASE_DIR, "parking_system.db")
+import allocation
+import config
+import db
+import ml
+from validation import validate_park_request
 
 
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    return conn
+def create_app(db_path=None, model_path=None, dataset_path=None, slots_csv=None, admin_token=None):
+    db_path = db_path or config.DB_PATH
+    model_path = model_path or config.MODEL_PATH
+    dataset_path = dataset_path or config.DATASET_CSV
+    slots_csv = slots_csv or config.SLOTS_CSV
+    admin_token = admin_token if admin_token is not None else config.ADMIN_TOKEN
 
+    app = Flask(__name__, static_folder=config.STATIC_DIR, static_url_path="/static")
 
-# ── Routes ─────────────────────────────────────────────────────────────────────
+    # ── Bootstrap: idempotent DB setup + model load (retrains if stale) ──────
+    db.init_db(db_path, slots_csv)
+    bundle = ml.load_or_train(model_path, dataset_path)
 
-@app.route("/")
-def index():
-    return send_from_directory(STATIC_DIR, "index.html")
+    def get_db():
+        if "db" not in g:
+            g.db = db.connect(db_path)
+        return g.db
 
+    @app.teardown_appcontext
+    def close_db(_exc):
+        conn = g.pop("db", None)
+        if conn is not None:
+            conn.close()
 
-# ── GET /api/options  →  valid input values for the form ──────────────────────
-@app.route("/api/options")
-def options():
-    return jsonify({
-        "vehicle_types": VALID_VEHICLE_TYPES,
-        "day_types": VALID_DAY_TYPES,
-        "visit_purposes": VALID_PURPOSES,
-        "entry_hour_range": [8, 22],
-    })
+    # ── Error handling: always JSON for /api ─────────────────────────────────
+    @app.errorhandler(allocation.AllocationError)
+    def allocation_error(exc):
+        return jsonify({"success": False, "error": str(exc)}), exc.status
 
+    @app.errorhandler(HTTPException)
+    def http_error(exc):
+        if request.path.startswith("/api/"):
+            return jsonify({"success": False, "error": exc.description}), exc.code
+        return exc
 
-# ── POST /api/park  →  predict + allocate slot ────────────────────────────────
-@app.route("/api/park", methods=["POST"])
-def park():
-    data = request.get_json(force=True)
+    @app.errorhandler(Exception)
+    def unhandled(exc):
+        app.logger.exception("Unhandled error on %s", request.path)
+        return jsonify({"success": False, "error": "Internal server error"}), 500
 
-    vehicle_type = data.get("vehicle_type", "").strip()
-    day_type = data.get("day_type", "").strip()
-    visit_purpose = data.get("visit_purpose", "").strip()
-    try:
-        entry_hour = int(data.get("entry_hour", 12))
-    except (ValueError, TypeError):
-        return jsonify({"success": False, "error": "entry_hour must be an integer"}), 400
+    # ── Routes ───────────────────────────────────────────────────────────────
+    @app.route("/")
+    def index():
+        return send_from_directory(config.STATIC_DIR, "index.html")
 
-    # Validate
-    errors = []
-    if vehicle_type not in VALID_VEHICLE_TYPES:
-        errors.append(f"vehicle_type must be one of {VALID_VEHICLE_TYPES}")
-    if day_type not in VALID_DAY_TYPES:
-        errors.append(f"day_type must be one of {VALID_DAY_TYPES}")
-    if visit_purpose not in VALID_PURPOSES:
-        errors.append(f"visit_purpose must be one of {VALID_PURPOSES}")
-    if not (8 <= entry_hour <= 22):
-        errors.append("entry_hour must be between 8 and 22")
-    if errors:
-        return jsonify({"success": False, "error": "; ".join(errors)}), 400
-
-    # Encode inputs
-    v_enc = le_vehicle.transform([vehicle_type])[0]
-    d_enc = le_day.transform([day_type])[0]
-    p_enc = le_purpose.transform([visit_purpose])[0]
-
-    input_df = pd.DataFrame([{
-        "vehicle_type": v_enc,
-        "entry_hour": entry_hour,
-        "day_type": d_enc,
-        "visit_purpose": p_enc,
-    }])
-
-    # Predict duration
-    predicted_duration = float(model.predict(input_df)[0])
-
-    # Determine zone
-    if predicted_duration < 2:
-        zone = "Near"
-    elif predicted_duration <= 4:
-        zone = "Middle"
-    else:
-        zone = "Far"
-
-    # Determine slot size
-    size_map = {"SUV": "Large", "Sedan": "Medium", "Hatchback": "Small"}
-    slot_size = size_map[vehicle_type]
-
-    # Find & allocate a slot
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT slot_id, floor FROM parking_slots
-        WHERE slot_size = ? AND zone = ? AND is_available = 1
-        LIMIT 1
-        """,
-        (slot_size, zone),
-    )
-    row = cursor.fetchone()
-
-    if not row:
-        conn.close()
+    @app.route("/api/options")
+    def options():
         return jsonify({
-            "success": False,
-            "error": f"No {slot_size} slot available in the {zone} zone.",
-            "predicted_duration": round(predicted_duration, 2),
-            "zone": zone,
-            "slot_size": slot_size,
-        }), 200
+            "vehicle_types": config.VEHICLE_TYPES,
+            "day_types": config.DAY_TYPES,
+            "visit_purposes": config.VISIT_PURPOSES,
+            "entry_hour_range": [config.ENTRY_HOUR_MIN, config.ENTRY_HOUR_MAX],
+        })
 
-    assigned_slot = row["slot_id"]
-    floor = row["floor"]
+    @app.route("/api/model")
+    def model_info():
+        return jsonify({
+            "algorithm": "RandomForestRegressor (one-hot encoded features)",
+            "features": ml.FEATURES,
+            "trained_at": bundle["trained_at"],
+            "sklearn_version": bundle["sklearn_version"],
+            "metrics": bundle["metrics"],
+        })
 
-    cursor.execute(
-        "UPDATE parking_slots SET is_available = 0 WHERE slot_id = ?",
-        (assigned_slot,),
-    )
-    conn.commit()
-    conn.close()
+    @app.route("/api/park", methods=["POST"])
+    def park():
+        req, errors = validate_park_request(request.get_json(silent=True))
+        if errors:
+            return jsonify({"success": False, "error": "; ".join(errors)}), 400
 
-    return jsonify({
-        "success": True,
-        "predicted_duration": round(predicted_duration, 2),
-        "zone": zone,
-        "slot_size": slot_size,
-        "assigned_slot": assigned_slot,
-        "floor": floor,
-    })
+        predicted = ml.predict_duration(bundle, req)
+        try:
+            result = allocation.allocate(get_db(), req, predicted)
+        except allocation.NoSlotAvailable as exc:
+            return jsonify({
+                "success": False,
+                "error": str(exc),
+                "predicted_duration": round(predicted, 2),
+                "zone": allocation.zone_for_duration(predicted),
+                "slot_size": config.SIZE_FOR_VEHICLE[req["vehicle_type"]],
+            }), exc.status
 
+        return jsonify({"success": True, "predicted_duration": round(predicted, 2), **result})
 
-# ── GET /api/slots  →  all slots with status ──────────────────────────────────
-@app.route("/api/slots")
-def slots():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT slot_id, floor, slot_size, zone, is_available FROM parking_slots ORDER BY slot_id")
-    rows = cursor.fetchall()
-    conn.close()
-    return jsonify([dict(r) for r in rows])
+    @app.route("/api/slots")
+    def slots():
+        rows = get_db().execute(
+            "SELECT slot_id, floor, slot_size, zone, is_available FROM parking_slots ORDER BY slot_id"
+        ).fetchall()
+        return jsonify([dict(r) for r in rows])
 
+    @app.route("/api/slots/stats")
+    def stats():
+        conn = get_db()
+        total, available = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(is_available), 0) FROM parking_slots"
+        ).fetchone()
 
-# ── GET /api/slots/stats  →  summary statistics ───────────────────────────────
-@app.route("/api/slots/stats")
-def stats():
-    conn = get_db()
-    cursor = conn.cursor()
+        def breakdown(col, order=None):
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT {col}, COUNT(*) AS total, SUM(is_available) AS available "
+                f"FROM parking_slots GROUP BY {col} ORDER BY {col}"
+            )]
+            if order:
+                rows.sort(key=lambda r: order.index(r[col]) if r[col] in order else len(order))
+            return rows
 
-    cursor.execute("SELECT COUNT(*) AS total FROM parking_slots")
-    total = cursor.fetchone()["total"]
+        s = conn.execute(
+            """
+            SELECT SUM(exited_at IS NULL) AS active,
+                   SUM(exited_at IS NOT NULL) AS completed,
+                   SUM(fallback) AS fallbacks,
+                   AVG(CASE WHEN exited_at IS NOT NULL
+                            THEN ABS(actual_duration - predicted_duration) END) AS mae
+            FROM parking_sessions
+            """
+        ).fetchone()
 
-    cursor.execute("SELECT COUNT(*) AS available FROM parking_slots WHERE is_available = 1")
-    available = cursor.fetchone()["available"]
+        return jsonify({
+            "total": total,
+            "available": available,
+            "occupied": total - available,
+            "by_floor": breakdown("floor"),
+            "by_zone": breakdown("zone", config.ZONES),
+            "by_size": breakdown("slot_size", config.SIZE_ORDER),
+            "sessions": {
+                "active": s["active"] or 0,
+                "completed": s["completed"] or 0,
+                "fallback_allocations": s["fallbacks"] or 0,
+                "observed_mae_hours": round(s["mae"], 3) if s["mae"] is not None else None,
+            },
+        })
 
-    # By floor
-    cursor.execute("""
-        SELECT floor,
-               COUNT(*) AS total,
-               SUM(is_available) AS available
-        FROM parking_slots GROUP BY floor ORDER BY floor
-    """)
-    by_floor = [dict(r) for r in cursor.fetchall()]
+    @app.route("/api/sessions")
+    def sessions():
+        status = request.args.get("status", "all")
+        if status not in ("all", "active", "completed"):
+            return jsonify({"success": False, "error": "status must be all, active or completed"}), 400
+        try:
+            limit = min(max(int(request.args.get("limit", 20)), 1), 200)
+        except ValueError:
+            return jsonify({"success": False, "error": "limit must be an integer"}), 400
+        where = {"all": "", "active": "WHERE exited_at IS NULL",
+                 "completed": "WHERE exited_at IS NOT NULL"}[status]
+        rows = get_db().execute(
+            f"SELECT * FROM parking_sessions {where} ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return jsonify([dict(r) | {"fallback": bool(r["fallback"])} for r in rows])
 
-    # By zone
-    cursor.execute("""
-        SELECT zone,
-               COUNT(*) AS total,
-               SUM(is_available) AS available
-        FROM parking_slots GROUP BY zone
-    """)
-    by_zone = [dict(r) for r in cursor.fetchall()]
+    @app.route("/api/release/<slot_id>", methods=["POST"])
+    def release(slot_id):
+        result = allocation.release(get_db(), slot_id)
+        return jsonify({"success": True, **result})
 
-    # By size
-    cursor.execute("""
-        SELECT slot_size,
-               COUNT(*) AS total,
-               SUM(is_available) AS available
-        FROM parking_slots GROUP BY slot_size
-    """)
-    by_size = [dict(r) for r in cursor.fetchall()]
+    @app.route("/api/reset", methods=["POST"])
+    def reset():
+        if admin_token and not hmac.compare_digest(
+            request.headers.get("X-Admin-Token", ""), admin_token
+        ):
+            return jsonify({"success": False, "error": "Admin token required"}), 401
+        closed = allocation.reset_all(get_db())
+        return jsonify({
+            "success": True,
+            "message": "All slots have been reset to available.",
+            "sessions_closed": closed,
+        })
 
-    conn.close()
-
-    return jsonify({
-        "total": total,
-        "available": available,
-        "occupied": total - available,
-        "by_floor": by_floor,
-        "by_zone": by_zone,
-        "by_size": by_size,
-    })
-
-
-# ── POST /api/release/<slot_id>  →  free a specific slot ──────────────────────
-@app.route("/api/release/<slot_id>", methods=["POST"])
-def release(slot_id):
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("SELECT slot_id, is_available FROM parking_slots WHERE slot_id = ?", (slot_id,))
-    row = cursor.fetchone()
-
-    if not row:
-        conn.close()
-        return jsonify({"success": False, "error": f"Slot {slot_id} not found"}), 404
-
-    if row["is_available"] == 1:
-        conn.close()
-        return jsonify({"success": False, "error": f"Slot {slot_id} is already available"}), 400
-
-    cursor.execute("UPDATE parking_slots SET is_available = 1 WHERE slot_id = ?", (slot_id,))
-    conn.commit()
-    conn.close()
-    return jsonify({"success": True, "slot_id": slot_id})
-
-
-# ── POST /api/reset  →  reset all slots to available ─────────────────────────
-@app.route("/api/reset", methods=["POST"])
-def reset():
-    conn = get_db()
-    cursor = conn.cursor()
-    cursor.execute("UPDATE parking_slots SET is_available = 1")
-    conn.commit()
-    conn.close()
-    return jsonify({"success": True, "message": "All slots have been reset to available."})
+    return app
 
 
-# ── Run ────────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    os.makedirs(STATIC_DIR, exist_ok=True)
-    print("Smart Parking API running -> http://127.0.0.1:5000")
-    app.run(debug=True, port=5000)
+    logging.basicConfig(level=logging.INFO)
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG") == "1"
+    application = create_app()
+    print(f"Smart Parking API running -> http://127.0.0.1:{port}")
+    application.run(host="127.0.0.1", port=port, debug=debug)
